@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>The Last Bell — Final Update</title>
+    <title>The Last Bell — WebXR Gorilla Locomotion</title>
     <style>
       body {
         margin: 0;
@@ -206,8 +206,8 @@
           >
           <label
             >VR Move<select id="moveMode">
-              <option value="hybrid">Push/Climb + Stick</option>
-              <option value="push">Push/Climb Only</option>
+              <option value="hybrid">Push + Stick</option>
+              <option value="push">Push Only</option>
             </select></label
           >
           <label
@@ -277,9 +277,9 @@
           <small>
             Desktop: WASD move, Space jump, Shift sprint, Mouse look, E
             grab/use, G throw, F light, Esc pause.<br />
-            Quest: Push off floor/walls with hands (grip to climb), left stick
-            moves, A or stick press jumps, right stick turns, Trigger
-            uses/points, Grip grabs/holds &amp; release throws, Y light, X menu.
+            Quest: Push off floor/walls with hands, left stick moves, A or
+            stick press jumps, right stick turns, Trigger uses/points, Grip
+            grabs/holds &amp; release throws, Y light, X menu.
           </small>
         </p>
       </div>
@@ -292,7 +292,24 @@
         rnd = (a, b) => a + Math.random() * (b - a),
         $ = (id) => document.getElementById(id);
 
+      /* GorillaLocomotion Constants */
+      const GROUND_Y = 0;
+      const HAND_RADIUS = 0.08;
+      const HEAD_RADIUS = 0.14;
+      const DEFAULT_EYE_TO_FLOOR = 0.5;
       const DESK_EYE = 1.22;
+      const GRAVITY = 9.81;
+      const MAX_ARM_LENGTH = 1.5;
+      const UNSTICK_DISTANCE = 1.0;
+      const RIG_VEL_WINDOW_SEC = 0.138;
+      const HAND_VEL_WINDOW_SEC = 0.055;
+      const VELOCITY_LIMIT = 0.4;
+      const JUMP_MULTIPLIER = 1.1;
+      const MAX_JUMP_SPEED = 6.5;
+      const HAND_SLIP_FACTOR = 0.001;
+      const HEAD_SLIP_FACTOR = 0.03;
+
+      let eyeToFloor = DEFAULT_EYE_TO_FLOOR;
 
       /* School Map (Ground Level Only) */
       const MAP = [
@@ -337,6 +354,7 @@
       R.setSize(innerWidth, innerHeight);
       R.setPixelRatio(Math.min(devicePixelRatio, 1.5));
       R.xr.enabled = true;
+      R.xr.setReferenceSpaceType("local");
       R.shadowMap.enabled = true;
       R.shadowMap.type = T.PCFSoftShadowMap;
       R.toneMapping = T.ACESFilmicToneMapping;
@@ -551,7 +569,6 @@
         }),
       ).texture;
 
-      /* Wet-looking floor roughness map (darker = smoother/wetter reflections) */
       const floorMat = new T.MeshStandardMaterial({
         map: floorT,
         bumpMap: floorT,
@@ -580,17 +597,8 @@
         envMap: envTex,
       });
 
-      plane(104, 80, floorMat, 50, 0, 38, 0, -Math.PI / 2);
-      plane(
-        104,
-        80,
-        mat(ceilT, { roughness: 0.48 }),
-        50,
-        H,
-        38,
-        0,
-        Math.PI / 2,
-      );
+      plane(104, 80, floorMat, 50, GROUND_Y, 38, 0, -Math.PI / 2);
+      plane(104, 80, mat(ceilT, { roughness: 0.48 }), 50, H, 38, 0, Math.PI / 2);
 
       const doors = [],
         things = [],
@@ -605,7 +613,6 @@
         side: T.DoubleSide,
       });
 
-      /* Dark grime/soot/rust puddles near doors & walls */
       const grimePuddleMat = new T.MeshStandardMaterial({
         color: 0x161311,
         roughness: 0.16,
@@ -686,7 +693,6 @@
             g.add(hinge);
             scene.add(g);
 
-            /* Dark wet grime & soot near door thresholds */
             const puddle = new T.Mesh(
               new T.CircleGeometry(rnd(0.55, 0.95), 14),
               grimePuddleMat,
@@ -978,8 +984,28 @@
       for (let i = 0; i < 22; i++) {
         const x = rnd(3, 87),
           z = Math.random() < 0.5 ? 14 : 19;
-        box(x, 0.2, z, 0.36, 0.4, 0.22, i % 2 ? red : green, false, rnd(-1, 1));
-        box(x + rnd(-1, 1), 0.04, z, 0.24, 0.07, 0.32, bookM, false, rnd(0, 6));
+        box(
+          x,
+          0.2,
+          z,
+          0.36,
+          0.4,
+          0.22,
+          i % 2 ? red : green,
+          false,
+          rnd(-1, 1),
+        );
+        box(
+          x + rnd(-1, 1),
+          0.04,
+          z,
+          0.24,
+          0.07,
+          0.32,
+          bookM,
+          false,
+          rnd(0, 6),
+        );
       }
       for (const x of [6, 29, 42, 68, 74]) {
         box(x, 0.9, 19.25, 0.5, 1.8, 0.04, metalM, false, 0.9);
@@ -1110,7 +1136,7 @@
         scene.add(im);
       });
 
-      /* Lighting & Dust (Faster Flicker) */
+      /* Lighting & Dust */
       const fixtures = [
         [2, 5.5],
         [6, 5.5],
@@ -1322,258 +1348,52 @@
           .forEach((f) => loop(120, 0.025, f.p.position, "sawtooth"));
       }
 
-      /* Articulated VR & Desktop Hands */
-      const furT = canvas(128, 128, (g) => {
-        g.fillStyle = "#191511";
-        g.fillRect(0, 0, 128, 128);
-        for (let i = 0; i < 1800; i++) {
-          g.strokeStyle = `rgba(125,108,92,${rnd(0.12, 0.55)})`;
-          const x = rnd(0, 128),
-            y = rnd(0, 128);
-          g.beginPath();
-          g.moveTo(x, y);
-          g.lineTo(x + rnd(-2, 2), y + rnd(4, 11));
-          g.stroke();
-        }
-      });
-      const fur = mat(furT),
-        skin = mat(grime("#55595c", null, 1600), {
-          roughness: 0.45,
-          bumpScale: 0.045,
-        });
-      const handSleeve = mat(grime("#232930", null, 1000), { roughness: 0.65 });
-
-      function part(par, r1, r2, len, m, x, y, z) {
-        const g = new T.CylinderGeometry(r1, r2, len, 10);
-        g.rotateX(Math.PI / 2);
-        g.translate(0, 0, -len / 2);
-        const p = new T.Mesh(g, m);
-        p.position.set(x, y, z);
-        par.add(p);
-        return p;
-      }
-      function ball(par, sx, sy, sz, m, x, y, z) {
-        const b = new T.Mesh(new T.SphereGeometry(1, 14, 10), m);
-        b.scale.set(sx, sy, sz);
-        b.position.set(x, y, z);
-        par.add(b);
-        return b;
+      /* GorillaLocomotion Player Spheres & Controller Rig */
+      function makeHandMesh(colorHex) {
+        const mesh = new T.Mesh(
+          new T.SphereGeometry(HAND_RADIUS, 20, 16),
+          new T.MeshStandardMaterial({
+            color: colorHex,
+            emissive: 0x38bdf8,
+            emissiveIntensity: 0,
+            roughness: 0.38,
+            metalness: 0.05,
+          }),
+        );
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+        return mesh;
       }
 
-      function hand(side) {
-        const g = new T.Group();
-        const fingerChains = [];
-        part(g, 0.036, 0.043, 0.12, handSleeve, -side * 0.01, -0.005, 0.14);
-        ball(g, 0.044, 0.028, 0.036, skin, -side * 0.005, 0, 0.066);
-        ball(g, 0.052, 0.02, 0.058, skin, -side * 0.004, -0.002, 0.012);
-        ball(g, 0.046, 0.015, 0.048, fur, -side * 0.004, 0.013, 0.015);
-        const specs = [
-          {
-            name: "index-finger",
-            x: -0.036,
-            z: -0.038,
-            l1: 0.038,
-            l2: 0.028,
-            l3: 0.02,
-            splay: 0.11,
-          },
-          {
-            name: "middle-finger",
-            x: -0.012,
-            z: -0.042,
-            l1: 0.042,
-            l2: 0.03,
-            l3: 0.022,
-            splay: 0.02,
-          },
-          {
-            name: "ring-finger",
-            x: 0.012,
-            z: -0.04,
-            l1: 0.039,
-            l2: 0.028,
-            l3: 0.02,
-            splay: -0.04,
-          },
-          {
-            name: "pinky-finger",
-            x: 0.033,
-            z: -0.034,
-            l1: 0.03,
-            l2: 0.022,
-            l3: 0.016,
-            splay: -0.12,
-          },
-        ];
-        for (const sp of specs) {
-          const jx = sp.x * side;
-          const prox = ball(g, 0.011, 0.011, 0.012, skin, jx, -0.002, sp.z);
-          prox.rotation.y = sp.splay * side;
-          part(prox, 0.0095, 0.0108, sp.l1, skin, 0, 0, -0.006);
-          const mid = ball(
-            prox,
-            0.0092,
-            0.0092,
-            0.01,
-            skin,
-            0,
-            0,
-            -sp.l1 - 0.005,
-          );
-          part(mid, 0.008, 0.009, sp.l2, skin, 0, 0, -0.004);
-          const dist = ball(
-            mid,
-            0.0076,
-            0.0076,
-            0.0088,
-            skin,
-            0,
-            0,
-            -sp.l2 - 0.004,
-          );
-          part(dist, 0.0064, 0.0075, sp.l3, skin, 0, 0, -0.003);
-          fingerChains.push({ name: sp.name, prox, mid, dist });
-        }
-        const thumbRoot = ball(
-          g,
-          0.013,
-          0.013,
-          0.014,
-          skin,
-          -side * 0.046,
-          -0.006,
-          0.016,
-        );
-        thumbRoot.rotation.y = side * 0.65;
-        thumbRoot.rotation.z = -side * 0.25;
-        part(thumbRoot, 0.011, 0.0125, 0.032, skin, 0, 0, -0.006);
-        const thumbMid = ball(thumbRoot, 0.01, 0.01, 0.011, skin, 0, 0, -0.036);
-        part(thumbMid, 0.0084, 0.0096, 0.025, skin, 0, 0, -0.004);
-        fingerChains.push({
-          name: "thumb",
-          prox: thumbRoot,
-          mid: thumbMid,
-          dist: null,
-        });
-        return { g, fingerChains, side };
+      function createHandState(side) {
+        return {
+          side,
+          active: false,
+          initialized: false,
+          grounded: false,
+          trackingLostTimer: 0,
+          ctrlLocalPos: V(),
+          ctrlLocalQuat: new T.Quaternion(),
+          prevRelLocalPos: V(),
+          plantedWorldPos: V(),
+          surfaceNormal: V(0, 1, 0),
+          worldPos: V(),
+          velHistory: [],
+          mesh: makeHandMesh(side === "left" ? 0xf97316 : 0xfb923c),
+          heldObj: null,
+          trig: false,
+          grip: false,
+          y: false,
+          jumpWas: false,
+          dbg: false,
+        };
       }
 
-      function setHandPose(
-        h,
-        { grip = 0, trig = 0, point = false, relax = 0.2 },
-      ) {
-        if (!h || !h.fingerChains) return;
-        const gCurl = Math.max(relax, grip * 1.25);
-        const iCurl = point ? 0.08 : Math.max(relax, trig * 1.15, grip * 0.95);
-        const idx = h.fingerChains[0];
-        idx.prox.rotation.x = -iCurl;
-        idx.mid.rotation.x = -iCurl * 0.95;
-        if (idx.dist) idx.dist.rotation.x = -iCurl * 0.65;
-        for (let i = 1; i < 4; i++) {
-          const f = h.fingerChains[i];
-          f.prox.rotation.x = -gCurl;
-          f.mid.rotation.x = -gCurl * 0.95;
-          if (f.dist) f.dist.rotation.x = -gCurl * 0.65;
-        }
-        const th = h.fingerChains[4];
-        th.prox.rotation.x = -(grip * 0.55 + relax * 0.4);
-        th.mid.rotation.x = -(grip * 0.45 + relax * 0.25);
-      }
-
-      function jointAngleFromDelta(parentObj, jointName, frame, ref) {
-        const jA = parentObj.xrHand.get(jointName + "-metacarpal");
-        const jB = parentObj.xrHand.get(jointName + "-phalanx-proximal");
-        const jC = parentObj.xrHand.get(jointName + "-phalanx-intermediate");
-        if (!jA || !jB || !jC) return null;
-        const pA = frame.getJointPose(jA, ref);
-        const pB = frame.getJointPose(jB, ref);
-        const pC = frame.getJointPose(jC, ref);
-        if (!pA || !pB || !pC) return null;
-        const v1 = V(
-          pB.transform.position.x - pA.transform.position.x,
-          pB.transform.position.y - pA.transform.position.y,
-          pB.transform.position.z - pA.transform.position.z,
-        );
-        const v2 = V(
-          pC.transform.position.x - pB.transform.position.x,
-          pC.transform.position.y - pB.transform.position.y,
-          pC.transform.position.z - pB.transform.position.z,
-        );
-        if (v1.lengthSq() < 1e-6 || v2.lengthSq() < 1e-6) return null;
-        return Math.min(
-          1.35,
-          Math.max(0.05, v1.normalize().angleTo(v2.normalize())),
-        );
-      }
-
-      function updateWebXRHandJoints(u, frame) {
-        if (!u.xrHand || !frame || !frame.getJointPose || !u.h) return false;
-        const ref = R.xr.getReferenceSpace();
-        if (!ref) return false;
-        const wristJoint = u.xrHand.get("wrist");
-        if (!wristJoint) return false;
-        const wp = frame.getJointPose(wristJoint, ref);
-        if (!wp) return false;
-        const parent = u.h.g.parent;
-        if (!parent) return false;
-        parent.worldToLocal(
-          u.h.g.position.set(
-            wp.transform.position.x,
-            wp.transform.position.y,
-            wp.transform.position.z,
-          ),
-        );
-        const q = new T.Quaternion(
-          wp.transform.orientation.x,
-          wp.transform.orientation.y,
-          wp.transform.orientation.z,
-          wp.transform.orientation.w,
-        );
-        const pq = parent.getWorldQuaternion(new T.Quaternion()).invert();
-        u.h.g.quaternion.copy(pq.multiply(q));
-        for (const fc of u.h.fingerChains) {
-          if (fc.name === "thumb") continue;
-          const ang = jointAngleFromDelta(u, fc.name, frame, ref);
-          if (ang !== null) {
-            fc.prox.rotation.x = -ang * 0.75;
-            fc.mid.rotation.x = -ang * 0.85;
-            if (fc.dist) fc.dist.rotation.x = -ang * 0.55;
-          }
-        }
-        return true;
-      }
-
-      const body = new T.Group();
-      scene.add(body);
-      ball(body, 0.36, 0.3, 0.24, fur, 0, -0.55, 0.14);
-      ball(body, 0.24, 0.26, 0.19, fur, 0, -0.95, 0.12);
-      ball(body, 0.18, 0.2, 0.05, skin, 0, -0.55, -0.08);
-      for (const x of [-0.33, 0.33])
-        ball(body, 0.17, 0.15, 0.16, fur, x, -0.42, 0.12);
-      const upper = [0, 1].map(() => {
-        const g = new T.CylinderGeometry(0.075, 0.12, 1, 9);
-        g.rotateX(Math.PI / 2);
-        const m = new T.Mesh(g, fur);
-        scene.add(m);
-        return m;
-      });
-      function arms_() {
-        body.position.copy(head_);
-        body.rotation.y = Math.atan2(-fwd.x, -fwd.z);
-        body.updateMatrixWorld();
-        const xr = R.xr.isPresenting;
-        upper.forEach((m, i) => {
-          const h = xr ? ctr.find((u) => u.side == (i ? 1 : -1) && u.h) : null;
-          const hg = xr ? h && h.h.g : desk_hands[i].g;
-          m.visible = !!hg && hg.visible;
-          if (!m.visible) return;
-          const a = body.localToWorld(V(i ? 0.36 : -0.36, -0.42, 0.1));
-          const b = hg.localToWorld(V(0, 0, 0.14));
-          m.position.copy(a).add(b).multiplyScalar(0.5);
-          m.scale.z = a.distanceTo(b);
-          m.lookAt(b);
-        });
-      }
+      const handStates = {
+        left: createHandState("left"),
+        right: createHandState("right"),
+      };
 
       const ctr = [0, 1].map((i) => {
         const c = R.xr.getController(i);
@@ -1585,39 +1405,43 @@
           gripSpace,
           i,
           src: null,
-          xrHand: null,
-          h: null,
-          pad: null,
-          prev: V(),
-          trig: false,
           side: i ? 1 : -1,
-          heldObj: null,
+          state: i ? handStates.right : handStates.left,
         };
         c.addEventListener("connected", (e) => {
           u.src = e.data;
-          u.pad = e.data.gamepad;
           u.side = e.data.handedness == "left" ? -1 : 1;
-          if (u.h && u.h.g.parent) u.h.g.parent.remove(u.h.g);
-          u.h = hand(u.side);
-          u.h.g.rotation.set(-0.45, 0, 0);
-          gripSpace.add(u.h.g);
-          if (e.data.hand) u.xrHand = e.data.hand;
+          u.state = u.side < 0 ? handStates.left : handStates.right;
         });
         c.addEventListener("disconnected", () => {
-          u.pad = null;
           u.src = null;
-          u.xrHand = null;
         });
         return u;
       });
 
-      const desk_hands = [-1, 1].map((s) => {
-        const h = hand(s);
-        h.g.position.set(s * 0.23, -0.25, -0.45);
-        h.g.rotation.set(0.25, 0, 0);
-        camera.add(h.g);
-        return h;
-      });
+      const headLocalPos = V(0, 0, 0);
+      const headWorldPos = V(0, DEFAULT_EYE_TO_FLOOR, 0);
+      const playerVelocity = V();
+      const rigVelHistory = [];
+      const denormalizedVelocityAverage = V();
+      let jumpHeight = 0;
+
+      function pulseHaptics(side, strength = 0.25, durationMs = 18) {
+        try {
+          const session = R.xr.getSession();
+          if (!session) return;
+          for (const source of session.inputSources) {
+            if (
+              source.handedness === side &&
+              source.gamepad &&
+              source.gamepad.hapticActuators &&
+              source.gamepad.hapticActuators.length > 0
+            ) {
+              source.gamepad.hapticActuators[0].pulse(strength, durationMs);
+            }
+          }
+        } catch (e) {}
+      }
 
       /* HUD & Scary Screen Pop-Up Canvas */
       const hc = document.createElement("canvas");
@@ -1684,7 +1508,6 @@
         popupCtx.lineWidth = 6;
         popupCtx.strokeRect(24, 24, 464, 464);
 
-        /* Gaunt skull/face silhouette + staring eyes */
         popupCtx.fillStyle = "#161414";
         popupCtx.beginPath();
         popupCtx.ellipse(256, 220, 96, 132, 0, 0, Math.PI * 2);
@@ -1702,7 +1525,6 @@
         popupCtx.arc(296, 195, 6, 0, Math.PI * 2);
         popupCtx.fill();
 
-        /* Jagged mouth line */
         popupCtx.strokeStyle = "#d8cbb0";
         popupCtx.lineWidth = 4;
         popupCtx.beginPath();
@@ -1756,7 +1578,7 @@
         ht.needsUpdate = true;
       }
 
-      /* Monster (Gaunt Silhouette Horror with Glowing Eyes, Jaw & Long Limbs) */
+      /* Monster */
       const M = new T.Group();
       scene.add(M);
       const flesh = mat(grime("#585b5a", null, 2600), {
@@ -1786,6 +1608,15 @@
         par.add(b);
         return b;
       }
+      function part(par, r1, r2, len, m, x, y, z) {
+        const g = new T.CylinderGeometry(r1, r2, len, 10);
+        g.rotateX(Math.PI / 2);
+        g.translate(0, 0, -len / 2);
+        const p = new T.Mesh(g, m);
+        p.position.set(x, y, z);
+        par.add(p);
+        return p;
+      }
       function skull() {
         const g = new T.SphereGeometry(1, 48, 40),
           p = g.attributes.position,
@@ -1811,9 +1642,7 @@
               1.05 - Math.min(0.95, eye * 1.65 + mouth * 1.45 + cheek * 0.55);
           }
           d +=
-            0.035 *
-            Math.sin(v.x * 17 + v.y * 9) *
-            Math.sin(v.y * 23 + v.z * 13);
+            0.035 * Math.sin(v.x * 17 + v.y * 9) * Math.sin(v.y * 23 + v.z * 13);
           v.multiplyScalar(1 + d);
           p.setXYZ(
             i,
@@ -2002,15 +1831,6 @@
         pause = 0,
         jumpScareFlash = 0;
 
-      function triggerJumpScare(msgText = "IT SAW YOU!", dur = 0.65) {
-        jumpScareFlash = Math.max(jumpScareFlash, dur);
-        scare = Math.max(scare, 0.85);
-        sound(210, 0.55, 0.85, null, "sawtooth", 2.1);
-        sound(2600, 0.35, 0.65);
-        say(msgText, 1.8);
-      }
-
-      /* Hallway apparition / silhouette scare */
       const phantom = new T.Group();
       scene.add(phantom);
       phantom.visible = false;
@@ -2100,34 +1920,6 @@
         floors.reduce((best, f) =>
           f.distanceToSquared(pt) < best.distanceToSquared(pt) ? f : best,
         );
-
-      function collide(p, rad) {
-        const near = [...colliders];
-        const [c, r] = cellOf(p);
-        for (let u = c - 1; u <= c + 1; u++)
-          for (let v = r - 1; v <= r + 1; v++)
-            if (shut(u, v)) {
-              const door = "DE".includes(at(u, v)),
-                side = at(u - 1, v) == "#" && at(u + 1, v) == "#";
-              near.push({
-                x: u * S,
-                z: v * S,
-                w: door && !side ? 0.3 : S / 2,
-                d: door && side ? 0.3 : S / 2,
-                tall: true,
-              });
-            }
-        for (const b of near) {
-          if (b.tall === false && (b.h || 0) <= 0.55) continue;
-          const dx = p.x - Math.max(b.x - b.w, Math.min(p.x, b.x + b.w));
-          const dz = p.z - Math.max(b.z - b.d, Math.min(p.z, b.z + b.d));
-          const d = Math.hypot(dx, dz);
-          if (d < rad && d > 0) {
-            p.x += (dx / d) * (rad - d);
-            p.z += (dz / d) * (rad - d);
-          }
-        }
-      }
 
       /* Gameplay Systems */
       const MODES = [
@@ -2273,7 +2065,8 @@
         phantom.visible = false;
         phantomTimer = 0;
         veil.opacity = 0;
-        ctr.forEach((u) => (u.heldObj = null));
+        handStates.left.heldObj = null;
+        handStates.right.heldObj = null;
         const spot_ = () => floors[rnd(0, floors.length) | 0];
         for (const c of cans) {
           const f = spot_();
@@ -2316,8 +2109,15 @@
         if (c.held && c.held !== who) return;
         c.held = who;
         c.v.set(0, 0, 0);
-        if (who && who.c) who.heldObj = c;
+        if (who && who.heldObj !== undefined) who.heldObj = c;
         sound(900, 0.12, 0.3);
+      }
+      function throwCan(c, v) {
+        c.held = null;
+        c.v.copy(v).clampLength(0, 14);
+        if (blocked(c.m.position.x, c.m.position.z))
+          c.m.position.set(headWorldPos.x, Math.max(0.3, c.m.position.y), headWorldPos.z);
+        sound(500, 0.2, 0.25);
       }
       function releaseHeld(who) {
         if (!who) return;
@@ -2338,30 +2138,24 @@
             c.v.length() > 0.5
               ? c.v.clone().multiplyScalar(1.45)
               : V(0, 0, -1)
-                  .applyQuaternion(who.c.getWorldQuaternion(new T.Quaternion()))
+                  .applyQuaternion(who.ctrlLocalQuat)
+                  .applyQuaternion(rig.quaternion)
                   .multiplyScalar(7.2)
-                  .add(vel);
+                  .add(playerVelocity);
           throwCan(c, throwVel);
           who.heldObj = null;
         }
       }
-      function throwCan(c, v) {
-        c.held = null;
-        c.v.copy(v).clampLength(0, 14);
-        if (blocked(c.m.position.x, c.m.position.z))
-          c.m.position.set(head_.x, Math.max(0.3, c.m.position.y), head_.z);
-        sound(500, 0.2, 0.25);
-      }
-      function grab(u) {
-        if (u.heldObj) return;
-        const p = u.v ? u.v.clone() : u.c.getWorldPosition(V());
-        const d = V(0, 0, -1).applyQuaternion(
-          u.c.getWorldQuaternion(new T.Quaternion()),
-        );
+      function grabHandState(hs) {
+        if (!hs || hs.heldObj) return;
+        const p = hs.worldPos;
+        const d = V(0, 0, -1)
+          .applyQuaternion(hs.ctrlLocalQuat)
+          .applyQuaternion(rig.quaternion);
         const c =
           cans.find((x) => !x.held && x.m.position.distanceTo(p) < 0.65) ||
           aim(p, d);
-        if (c) take(c, u);
+        if (c) take(c, hs);
       }
       function physics(dt) {
         for (const c of cans) {
@@ -2370,13 +2164,11 @@
           if (c.held) {
             const to =
               c.held == "desk"
-                ? head_
+                ? headWorldPos
                     .clone()
                     .addScaledVector(look(), 0.58)
                     .add(V(-fwd.z * 0.22, -0.22, fwd.x * 0.22))
-                : c.held.v
-                  ? c.held.v.clone()
-                  : c.held.c.getWorldPosition(V());
+                : c.held.worldPos;
             const prevPos = p.clone();
             if (c.held == "desk") p.lerp(to, Math.min(1, dt * 20));
             else p.copy(to);
@@ -2388,7 +2180,7 @@
             continue;
           }
           if (c.v.lengthSq() < 0.01 && p.y <= 0.071) continue;
-          c.v.y -= 9.8 * dt;
+          c.v.y -= GRAVITY * dt;
           c.v.clampLength(0, 14);
           let hit = 0;
           const n = 4;
@@ -2483,7 +2275,7 @@
         dustG.setDrawRange(0, [0, 180, 420, 650][q]);
         beam.visible = lit && q > 0;
         reds.forEach((l) => (l.visible = q > 0));
-        for (const m of [wallM, woodM, metalM, flesh, fur, skin, chalkM]) {
+        for (const m of [wallM, woodM, metalM, flesh, hairM, chalkM]) {
           m.bumpMap = q ? m.map : null;
           m.needsUpdate = true;
         }
@@ -2497,17 +2289,28 @@
       $("gfx").value = quality;
       $("gfx").onchange = (e) => graphics(+e.target.value);
       graphics(quality);
-      addEventListener("pointerdown", () => initAudio(), { once: true });
+      addEventListener(
+        "pointerdown",
+        () => {
+          if (ac) ac.resume();
+        },
+        { once: true },
+      );
 
       function spawnHallwayPhantom() {
         const cands = floors.filter((f) => {
-          const d = f.distanceTo(head_);
-          return d > 4.5 && d < 14 && sees(head_, V(f.x, 1.2, f.z));
+          const d = f.distanceTo(headWorldPos);
+          return (
+            d > 4.5 && d < 14 && sees(headWorldPos, V(f.x, 1.2, f.z))
+          );
         });
         if (!cands.length) return;
         const f = cands[rnd(0, cands.length) | 0];
         phantom.position.set(f.x, rig.position.y, f.z);
-        phantom.rotation.y = Math.atan2(head_.x - f.x, head_.z - f.z);
+        phantom.rotation.y = Math.atan2(
+          headWorldPos.x - f.x,
+          headWorldPos.z - f.z,
+        );
         phantom.visible = true;
         phantomTimer = 3.2;
         sound(140, 0.9, 0.4, phantom.position, "sawtooth", 0.7);
@@ -2517,7 +2320,6 @@
         dark -= dt;
         jumpScareFlash = Math.max(0, jumpScareFlash - dt);
 
-        /* Every 3:10 (190s) scare pop-up cycle */
         if (time >= nextPopupAt) {
           nextPopupAt += 190;
           triggerPopupScare();
@@ -2535,12 +2337,16 @@
         );
         if (phantom.visible) {
           phantomTimer -= dt;
-          const toP = phantom.position.clone().sub(head_).setY(0).normalize();
+          const toP = phantom.position
+            .clone()
+            .sub(headWorldPos)
+            .setY(0)
+            .normalize();
           const lookingAt = fwd.dot(toP) > 0.55;
           if (
             !lookingAt ||
             phantomTimer <= 0 ||
-            phantom.position.distanceTo(head_) < 2.8
+            phantom.position.distanceTo(headWorldPos) < 2.8
           ) {
             phantom.visible = false;
           }
@@ -2570,7 +2376,7 @@
           if (expo > mode.react) {
             expo = 0;
             stats.d++;
-            target = nearestFloor(V(head_.x, 0, head_.z));
+            target = nearestFloor(V(headWorldPos.x, 0, headWorldPos.z));
             ai = "chase";
             triggerPopupScare("IT SPOTTED YOUR LIGHT!");
           }
@@ -2584,7 +2390,9 @@
             sound(90, 0.8, 0.5, null, "square", 0.4);
           } else if (k == 1) {
             const d = doors.filter(
-                (d) => !d.exit && Math.hypot(d.x - head_.x, d.z - head_.z) > 8,
+                (d) =>
+                  !d.exit &&
+                  Math.hypot(d.x - headWorldPos.x, d.z - headWorldPos.z) > 8,
               ),
               q = d[rnd(0, d.length) | 0];
             if (q) {
@@ -2596,8 +2404,8 @@
               setTimeout(
                 () =>
                   sound(rnd(900, 2200), 0.25, 0.12, {
-                    x: head_.x - fwd.x * 2,
-                    z: head_.z - fwd.z * 2,
+                    x: headWorldPos.x - fwd.x * 2,
+                    z: headWorldPos.z - fwd.z * 2,
                   }),
                 i * 170,
               );
@@ -2605,15 +2413,18 @@
             spawnHallwayPhantom();
           } else {
             const f = floors.filter((f) => {
-                const dx = f.x - head_.x,
-                  dz = f.z - head_.z,
+                const dx = f.x - headWorldPos.x,
+                  dz = f.z - headWorldPos.z,
                   d = Math.hypot(dx, dz);
                 return d > 4 && d < 10 && dx * fwd.x + dz * fwd.z < 0;
               }),
               q = f[rnd(0, f.length) | 0];
             if (q) {
               odd.position.set(q.x, rig.position.y, q.z);
-              odd.rotation.y = Math.atan2(q.x - head_.x, q.z - head_.z);
+              odd.rotation.y = Math.atan2(
+                q.x - headWorldPos.x,
+                q.z - headWorldPos.z,
+              );
               odd.visible = true;
               sound(200, 0.3, 0.5, q);
             }
@@ -2743,7 +2554,8 @@
         }
         if (
           g.open &&
-          (gateCross(g, head_, 0.55) || gateCross(g, M.position, 1.25))
+          (gateCross(g, headWorldPos, 0.55) ||
+            gateCross(g, M.position, 1.25))
         ) {
           say("Clear the doorway first.");
           return;
@@ -2839,18 +2651,21 @@
       let arrowT = 0;
       function guide(dt) {
         arrow.visible = false;
-        if (state != "play" || keys < 5) return;
+        if (state != "play" || keysCollected < 5) return;
         arrowT -= dt;
         if (arrowT <= 0) arrowT = 30;
         if (arrowT < 26) return;
-        const way = path(head_, V(EX, 0, 70)),
+        const way = path(headWorldPos, V(EX, 0, 70)),
           w = way[1] || way[0] || V(EX, 0, 73);
         arrow.position.set(
-          head_.x + fwd.x * 1.1,
-          head_.y - 0.35,
-          head_.z + fwd.z * 1.1,
+          headWorldPos.x + fwd.x * 1.1,
+          headWorldPos.y - 0.35,
+          headWorldPos.z + fwd.z * 1.1,
         );
-        arrow.rotation.y = Math.atan2(w.x - head_.x, w.z - head_.z);
+        arrow.rotation.y = Math.atan2(
+          w.x - headWorldPos.x,
+          w.z - headWorldPos.z,
+        );
         arrow.visible = true;
       }
 
@@ -2882,9 +2697,10 @@
         if (snore < 0 && state == "play") {
           snore = 4.5;
           sound(230, 2.4, 0.7, M.position);
-          if (M.position.distanceTo(head_) < 14) {
+          if (M.position.distanceTo(headWorldPos) < 14) {
             sound(60, 0.8, 0.5, M.position, "sawtooth", 0.7);
-            if (Math.random() < 0.4) say("Something is breathing nearby...", 3);
+            if (Math.random() < 0.4)
+              say("Something is breathing nearby...", 3);
           }
         }
       }
@@ -2892,7 +2708,7 @@
         let best,
           score = -1e9;
         const k =
-          keys < 5 && keyMeshes.length
+          keysCollected < 5 && keyMeshes.length
             ? keyMeshes[rnd(0, keyMeshes.length) | 0]
             : V(EX, 0, 70);
         for (let i = 0; i < 10; i++) {
@@ -3008,7 +2824,6 @@
       function v6Reset() {
         escape = false;
         stun = immune = 0;
-        rig.position.y = 0;
         windows.forEach((w) => {
           w.broken = false;
           w.m.visible = true;
@@ -3040,37 +2855,14 @@
             siren = 0.6;
             sound(700, 0.55, 0.35, null, "sawtooth", 1.6);
           }
-          if (head_.z > 79.5) end(true);
+          if (headWorldPos.z > 79.5) end(true);
         }
       }
-
-      /* Shortened VR Hand Physics & Gorilla-Style Locomotion */
-      const TUNE = {
-        eye: 0.88,
-        arm: 1.15,
-        handRadius: 0.075,
-        bodyRadius: 0.22,
-        push: 1.48,
-        boost: 1.42,
-        maxSpeed: 7.4,
-        contactDist: 0.035,
-        gravity: 9.8,
-        groundDamp: 3.6,
-        airDamp: 0.1,
-        airControl: 0.72,
-        unstick: 1.15,
-        history: 0.14,
-      };
-      const rigR = V();
-      let eyeOff = null,
-        hist = [],
-        debug = false,
-        moveState = "air";
 
       /* Game State */
       let state = "title",
         time,
-        keys,
+        keysCollected,
         hidden,
         ai,
         target,
@@ -3083,7 +2875,6 @@
         creakT,
         yaw = 0,
         pitch = 0,
-        vel = V(),
         walked = 0,
         paused = false;
       const keyMeshes = [],
@@ -3095,6 +2886,30 @@
         g.fillStyle = q;
         g.fillRect(0, 0, 64, 64);
       });
+
+      function resetPlayer() {
+        jumpHeight = 0;
+        rig.position.set(
+          24 - headLocalPos.x,
+          R.xr.isPresenting ? GROUND_Y + eyeToFloor - headLocalPos.y : 0,
+          27 - headLocalPos.z,
+        );
+        rig.rotation.set(0, 0, 0);
+        yaw = 0;
+        pitch = 0;
+        playerVelocity.set(0, 0, 0);
+        rigVelHistory.length = 0;
+        denormalizedVelocityAverage.set(0, 0, 0);
+        for (const h of [handStates.left, handStates.right]) {
+          h.initialized = false;
+          h.grounded = false;
+          h.velHistory.length = 0;
+          if (h.heldObj) {
+            throwCan(h.heldObj, V());
+            h.heldObj = null;
+          }
+        }
+      }
 
       function reset() {
         keyMeshes.splice(0).forEach((k) => {
@@ -3145,12 +2960,8 @@
           d.open = false;
           d.hinge.rotation.y = 0;
         });
-        rig.position.set(24 - camera.position.x, 0, 27 - camera.position.z);
-        rig.rotation.y = 0;
-        yaw = 0;
-        pitch = 0;
         time = 0;
-        keys = 0;
+        keysCollected = 0;
         hidden = null;
         scare = 0;
         sprint = false;
@@ -3162,19 +2973,16 @@
         seen = 0;
         stepT = breathT = 0;
         creakT = 8;
-        vel.set(0, 0, 0);
         say("Find five keys. You have three minutes of quiet.", 6);
         v3Reset();
         finalReset();
         v6Reset();
-        eyeOff = null;
-        if (R.xr.isPresenting) resetHands();
+        resetPlayer();
       }
 
-      const head_ = V(),
-        fwd = V();
+      const fwd = V();
       function headInfo() {
-        head_.setFromMatrixPosition(camera.matrixWorld);
+        headWorldPos.setFromMatrixPosition(camera.matrixWorld);
         const e = camera.matrixWorld.elements;
         fwd.set(-e[8], 0, -e[10]).normalize();
       }
@@ -3196,7 +3004,7 @@
         if (hidden) {
           hidden = null;
           rig.position.z += 0.7;
-          head_.z += 0.7;
+          headWorldPos.z += 0.7;
           sound(700, 0.4, 0.4);
           noise(rig.position, 11);
           return;
@@ -3205,9 +3013,9 @@
           score = 2.6;
         for (const o of things) {
           const oy = o.m ? o.m.position.y : 1;
-          if (Math.abs(oy - head_.y) > 2.4) continue;
-          const dx = o.x - head_.x,
-            dz = o.z - head_.z,
+          if (Math.abs(oy - headWorldPos.y) > 2.4) continue;
+          const dx = o.x - headWorldPos.x,
+            dz = o.z - headWorldPos.z,
             d = Math.hypot(dx, dz);
           const rank = o.type == "key" ? d - 2 : o.type == "note" ? d + 1 : d;
           if (
@@ -3248,26 +3056,26 @@
           return;
         }
         if (best.type == "key") {
-          keys++;
+          keysCollected++;
           scene.remove(best.m);
           removeThing(best);
           const kIdx = keyMeshes.indexOf(best);
           if (kIdx !== -1) keyMeshes.splice(kIdx, 1);
-          say(`Key ${keys} of 5 collected`);
+          say(`Key ${keysCollected} of 5 collected`);
           sound(1200, 0.7, 0.3, null, "triangle", 1.5);
           noise(best, 10);
         } else if (best.type == "locker") {
           const caught = ai == "chase" && seen < 0.65;
           hidden = { l: best, caught };
-          vel.set(0, 0, 0);
+          playerVelocity.set(0, 0, 0);
           sound(1500, 0.35, 0.5, best);
           noise(best, 12);
           say("Hiding. Interact again to leave.");
         } else if (best.type == "door") {
           if (best.exit) {
-            if (keys < 5) {
+            if (keysCollected < 5) {
               say(
-                `Locked. ${5 - keys} more key${keys == 4 ? "" : "s"} needed.`,
+                `Locked. ${5 - keysCollected} more key${keysCollected == 4 ? "" : "s"} needed.`,
               );
               sound(2000, 0.2, 0.5, best);
             } else if (!escape) {
@@ -3308,7 +3116,7 @@
         if (document.pointerLockElement) document.exitPointerLock();
         $("title").textContent = win ? "You escaped" : "YOU LOST";
         $("msg").textContent =
-          `${win ? "Escaped" : "Caught"}. Time ${(time / 60) | 0}m ${(time % 60) | 0}s. Keys ${keys}/5. Noises made ${stats.s}. Times detected ${stats.d}.`;
+          `${win ? "Escaped" : "Caught"}. Time ${(time / 60) | 0}m ${(time % 60) | 0}s. Keys ${keysCollected}/5. Noises made ${stats.s}. Times detected ${stats.d}.`;
         $("play").textContent = "Restart";
         setTimeout(
           () => {
@@ -3330,7 +3138,7 @@
         chest.rotation.x = 0;
         if (escape && ai != "wake") {
           ai = "chase";
-          target = nearestFloor(V(head_.x, 0, head_.z));
+          target = nearestFloor(V(headWorldPos.x, 0, headWorldPos.z));
         }
         if (ai == "wake") {
           wait -= dt;
@@ -3352,9 +3160,7 @@
           }
           return;
         }
-        const p = rig.position.clone();
-        p.x = head_.x;
-        p.z = head_.z;
+        const p = V(headWorldPos.x, rig.position.y, headWorldPos.z);
         const dx = p.x - M.position.x,
           dz = p.z - M.position.z,
           d = Math.hypot(dx, dz);
@@ -3558,9 +3364,566 @@
         if (!hidden && d < 1.15 && sees(M.position, p)) end(false);
       }
 
-      /* Desktop & VR Input */
+      /* Swept Sphere Collisions Against School Map, Doors, Gates & Props */
+      const _sweepDir = V();
+      const _closestPt = V();
+      const _hitPos = V();
+      const _normalTmp = V();
+
+      function sphereCastBox(startPos, radius, dir, maxDist, box, bestHit) {
+        const cx = Math.max(box.min.x, Math.min(startPos.x, box.max.x));
+        const cy = Math.max(box.min.y, Math.min(startPos.y, box.max.y));
+        const cz = Math.max(box.min.z, Math.min(startPos.z, box.max.z));
+        _closestPt.set(cx, cy, cz);
+
+        const dx0 = startPos.x - cx;
+        const dy0 = startPos.y - cy;
+        const dz0 = startPos.z - cz;
+        const distSq = dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
+
+        if (distSq <= radius * radius) {
+          if (distSq > 1e-10) {
+            const d = Math.sqrt(distSq);
+            _normalTmp.set(dx0 / d, dy0 / d, dz0 / d);
+          } else {
+            const px0 = startPos.x - box.min.x;
+            const px1 = box.max.x - startPos.x;
+            const py0 = startPos.y - box.min.y;
+            const py1 = box.max.y - startPos.y;
+            const pz0 = startPos.z - box.min.z;
+            const pz1 = box.max.z - startPos.z;
+            const minPen = Math.min(px0, px1, py0, py1, pz0, pz1);
+            if (minPen === py1) _normalTmp.set(0, 1, 0);
+            else if (minPen === py0) _normalTmp.set(0, -1, 0);
+            else if (minPen === px0) _normalTmp.set(-1, 0, 0);
+            else if (minPen === px1) _normalTmp.set(1, 0, 0);
+            else if (minPen === pz0) _normalTmp.set(0, 0, -1);
+            else _normalTmp.set(0, 0, 1);
+          }
+          if (dir.dot(_normalTmp) <= 0.02 && 0 < bestHit.distance) {
+            bestHit.hit = true;
+            bestHit.distance = 0;
+            bestHit.point.copy(_closestPt);
+            bestHit.normal.copy(_normalTmp);
+            bestHit.slipPercentage = box.slipPercentage;
+          }
+          return;
+        }
+
+        const minX = box.min.x - radius;
+        const maxX = box.max.x + radius;
+        const minY = box.min.y - radius;
+        const maxY = box.max.y + radius;
+        const minZ = box.min.z - radius;
+        const maxZ = box.max.z + radius;
+
+        let tMin = 0;
+        let tMax = maxDist;
+        let nx = 0,
+          ny = 0,
+          nz = 0;
+
+        if (Math.abs(dir.x) < 1e-8) {
+          if (startPos.x < minX || startPos.x > maxX) return;
+        } else {
+          const inv = 1 / dir.x;
+          let t1 = (minX - startPos.x) * inv;
+          let t2 = (maxX - startPos.x) * inv;
+          let s = -1;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+            s = 1;
+          }
+          if (t1 > tMin) {
+            tMin = t1;
+            nx = s;
+            ny = 0;
+            nz = 0;
+          }
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) return;
+        }
+
+        if (Math.abs(dir.y) < 1e-8) {
+          if (startPos.y < minY || startPos.y > maxY) return;
+        } else {
+          const inv = 1 / dir.y;
+          let t1 = (minY - startPos.y) * inv;
+          let t2 = (maxY - startPos.y) * inv;
+          let s = -1;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+            s = 1;
+          }
+          if (t1 > tMin) {
+            tMin = t1;
+            nx = 0;
+            ny = s;
+            nz = 0;
+          }
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) return;
+        }
+
+        if (Math.abs(dir.z) < 1e-8) {
+          if (startPos.z < minZ || startPos.z > maxZ) return;
+        } else {
+          const inv = 1 / dir.z;
+          let t1 = (minZ - startPos.z) * inv;
+          let t2 = (maxZ - startPos.z) * inv;
+          let s = -1;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+            s = 1;
+          }
+          if (t1 > tMin) {
+            tMin = t1;
+            nx = 0;
+            ny = 0;
+            nz = s;
+          }
+          if (t2 < tMax) tMax = t2;
+          if (tMin > tMax) return;
+        }
+
+        if (tMin >= 0 && tMin <= maxDist && tMin < bestHit.distance) {
+          _hitPos.copy(startPos).addScaledVector(dir, tMin);
+          const pcx = Math.max(box.min.x, Math.min(_hitPos.x, box.max.x));
+          const pcy = Math.max(box.min.y, Math.min(_hitPos.y, box.max.y));
+          const pcz = Math.max(box.min.z, Math.min(_hitPos.z, box.max.z));
+          bestHit.hit = true;
+          bestHit.distance = tMin;
+          bestHit.point.set(pcx, pcy, pcz);
+
+          const ex = _hitPos.x - pcx;
+          const ey = _hitPos.y - pcy;
+          const ez = _hitPos.z - pcz;
+          const len = Math.hypot(ex, ey, ez);
+          if (len > 1e-5) {
+            bestHit.normal.set(ex / len, ey / len, ez / len);
+          } else {
+            bestHit.normal.set(nx, ny, nz);
+          }
+          bestHit.slipPercentage = box.slipPercentage;
+        }
+      }
+
+      const _tempBoxes = [];
+      function collectNearbyBoxes(x, z, defaultSlip) {
+        _tempBoxes.length = 0;
+        const c = Math.round(x / S);
+        const r = Math.round(z / S);
+        for (let u = c - 1; u <= c + 1; u++) {
+          for (let v = r - 1; v <= r + 1; v++) {
+            const ch = at(u, v);
+            if (ch == "#" || ch == "W") {
+              _tempBoxes.push({
+                min: V(u * S - S / 2, 0, v * S - S / 2),
+                max: V(u * S + S / 2, H, v * S + S / 2),
+                slipPercentage: defaultSlip,
+              });
+            } else if (ch == "D" || ch == "E") {
+              const d = doors.find((item) => item.c == u && item.r == v);
+              if (d && !d.open) {
+                const side = at(u - 1, v) == "#" && at(u + 1, v) == "#";
+                _tempBoxes.push({
+                  min: V(
+                    u * S - (side ? S / 2 : 0.25),
+                    0,
+                    v * S - (side ? 0.25 : S / 2),
+                  ),
+                  max: V(
+                    u * S + (side ? S / 2 : 0.25),
+                    2.6,
+                    v * S + (side ? 0.25 : S / 2),
+                  ),
+                  slipPercentage: defaultSlip,
+                });
+              }
+            }
+          }
+        }
+        for (const b of colliders) {
+          if (Math.abs(b.x - x) < 4.5 && Math.abs(b.z - z) < 4.5) {
+            _tempBoxes.push({
+              min: V(b.x - b.w, 0, b.z - b.d),
+              max: V(
+                b.x + b.w,
+                b.h || (b.tall ? 2.2 : 0.8),
+                b.z + b.d,
+              ),
+              slipPercentage: defaultSlip,
+            });
+          }
+        }
+        for (const g of gates) {
+          if (!g.open && !g.broken && Math.abs(g.x - x) < 5 && Math.abs(g.z - z) < 5) {
+            _tempBoxes.push({
+              min: V(g.x - g.col.w, 0, g.z - g.col.d),
+              max: V(g.x + g.col.w, g.col.h, g.z + g.col.d),
+              slipPercentage: defaultSlip,
+            });
+          }
+        }
+        return _tempBoxes;
+      }
+
+      function sweepWorldSphere(startPos, radius, moveVec, outHit, defaultSlip) {
+        outHit.hit = false;
+        outHit.distance = Infinity;
+        outHit.slipPercentage = defaultSlip;
+
+        const maxDist = moveVec.length();
+        if (maxDist > 1e-7) {
+          _sweepDir.copy(moveVec).divideScalar(maxDist);
+        } else {
+          _sweepDir.set(0, -1, 0);
+        }
+
+        if (startPos.y <= GROUND_Y + radius) {
+          if (_sweepDir.y <= 0.02) {
+            outHit.hit = true;
+            outHit.distance = 0;
+            outHit.point.set(startPos.x, GROUND_Y, startPos.z);
+            outHit.normal.set(0, 1, 0);
+            outHit.slipPercentage = defaultSlip;
+          }
+        } else if (_sweepDir.y < -1e-6) {
+          const t = (GROUND_Y + radius - startPos.y) / _sweepDir.y;
+          if (t >= 0 && t <= maxDist && t < outHit.distance) {
+            outHit.hit = true;
+            outHit.distance = t;
+            outHit.point.set(
+              startPos.x + _sweepDir.x * t,
+              GROUND_Y,
+              startPos.z + _sweepDir.z * t,
+            );
+            outHit.normal.set(0, 1, 0);
+            outHit.slipPercentage = defaultSlip;
+          }
+        }
+
+        const boxes = collectNearbyBoxes(startPos.x, startPos.z, defaultSlip);
+        for (let i = 0; i < boxes.length; i++) {
+          sphereCastBox(startPos, radius, _sweepDir, maxDist, boxes[i], outHit);
+        }
+        return outHit.hit;
+      }
+
+      const _sweepHit1 = {
+        hit: false,
+        distance: 0,
+        point: V(),
+        normal: V(),
+        slipPercentage: 0,
+      };
+      const _sweepHit2 = {
+        hit: false,
+        distance: 0,
+        point: V(),
+        normal: V(),
+        slipPercentage: 0,
+      };
+      const _slideMove = V();
+      const _firstImpactPos = V();
+
+      function moveSphereWithCollisions(
+        startPos,
+        radius,
+        moveVec,
+        defaultSlip,
+        outPos,
+        outNormal,
+      ) {
+        if (!sweepWorldSphere(startPos, radius, moveVec, _sweepHit1, defaultSlip)) {
+          outPos.copy(startPos).add(moveVec);
+          return false;
+        }
+
+        outNormal.copy(_sweepHit1.normal);
+        const slip =
+          _sweepHit1.slipPercentage !== null
+            ? _sweepHit1.slipPercentage
+            : defaultSlip;
+
+        _firstImpactPos
+          .copy(_sweepHit1.point)
+          .addScaledVector(_sweepHit1.normal, radius + 0.0002);
+
+        const moveLen = moveVec.length();
+        const remainingFrac =
+          moveLen > 1e-7 ? Math.max(0, 1 - _sweepHit1.distance / moveLen) : 0;
+        _slideMove.copy(moveVec).multiplyScalar(remainingFrac);
+        const dotN = _slideMove.dot(_sweepHit1.normal);
+        if (dotN < 0) {
+          _slideMove.addScaledVector(_sweepHit1.normal, -dotN);
+        }
+        _slideMove.multiplyScalar(slip);
+
+        if (_slideMove.lengthSq() > 1e-10) {
+          if (
+            sweepWorldSphere(
+              _firstImpactPos,
+              radius,
+              _slideMove,
+              _sweepHit2,
+              defaultSlip,
+            )
+          ) {
+            outPos
+              .copy(_sweepHit2.point)
+              .addScaledVector(_sweepHit2.normal, radius + 0.0002);
+          } else {
+            outPos.copy(_firstImpactPos).add(_slideMove);
+          }
+        } else {
+          outPos.copy(_firstImpactPos);
+        }
+
+        return true;
+      }
+
+      /* GorillaLocomotion Velocity Averaging & Step */
+      const _relLocalPos = V();
+      const _localDelta = V();
+      const _worldDelta = V();
+      const _desiredHandWorld = V();
+      const _relArmVec = V();
+      const _handMoveVec = V();
+      const _resolvedHandPos = V();
+      const _hitNormal = V();
+      const _pushVel = V();
+      const _corr0 = V();
+      const _corr1 = V();
+      const _prevHeadWorld = V();
+      const _headMoveVec = V();
+      const _resolvedHeadPos = V();
+      const _rigStartPos = V();
+
+      function computeHandLocalPushVel(hand, outVec) {
+        const hist = hand.velHistory;
+        if (hist.length === 0) {
+          outVec.set(0, 0, 0);
+          return;
+        }
+        let sx = 0,
+          sy = 0,
+          sz = 0;
+        for (let i = 0; i < hist.length; i++) {
+          sx += hist[i].vx;
+          sy += hist[i].vy;
+          sz += hist[i].vz;
+        }
+        outVec.set(sx / hist.length, sy / hist.length, sz / hist.length);
+      }
+
+      function recordRigVelocity(deltaVec, dt) {
+        if (dt <= 1e-6) return;
+        rigVelHistory.push({
+          vx: deltaVec.x / dt,
+          vy: deltaVec.y / dt,
+          vz: deltaVec.z / dt,
+          dt,
+        });
+        let totalTime = 0;
+        for (let i = rigVelHistory.length - 1; i >= 0; i--) {
+          totalTime += rigVelHistory[i].dt;
+          if (totalTime > RIG_VEL_WINDOW_SEC && rigVelHistory.length > 1) {
+            rigVelHistory.splice(0, i);
+            break;
+          }
+        }
+        let sx = 0,
+          sy = 0,
+          sz = 0,
+          w = 0;
+        for (let i = 0; i < rigVelHistory.length; i++) {
+          const item = rigVelHistory[i];
+          sx += item.vx * item.dt;
+          sy += item.vy * item.dt;
+          sz += item.vz * item.dt;
+          w += item.dt;
+        }
+        if (w > 1e-6) {
+          denormalizedVelocityAverage.set(sx / w, sy / w, sz / w);
+        }
+      }
+
+      function stepGorillaLocomotion(dt, nowSec) {
+        dt = Math.min(dt, 0.05);
+        if (dt <= 1e-6) return;
+
+        if (hidden) {
+          rig.position.x += hidden.l.x - headWorldPos.x;
+          rig.position.z += hidden.l.z - headWorldPos.z;
+          playerVelocity.set(0, 0, 0);
+          rigVelHistory.length = 0;
+          return;
+        }
+
+        _rigStartPos.copy(rig.position);
+        _prevHeadWorld.copy(headWorldPos);
+
+        let anyHandGrounded = false;
+        _pushVel.set(0, 0, 0);
+        let pushCount = 0;
+
+        for (const side of ["left", "right"]) {
+          const hs = handStates[side];
+          hs.mesh.visible = hs.active;
+          if (!hs.active) {
+            hs.initialized = false;
+            hs.grounded = false;
+            continue;
+          }
+
+          _relLocalPos.copy(hs.ctrlLocalPos).sub(headLocalPos);
+          if (_relLocalPos.length() > MAX_ARM_LENGTH) {
+            _relLocalPos.setLength(MAX_ARM_LENGTH);
+          }
+
+          if (!hs.initialized) {
+            hs.prevRelLocalPos.copy(_relLocalPos);
+            hs.worldPos
+              .copy(headWorldPos)
+              .addScaledVector(_relLocalPos, moveSpeedScale);
+            hs.plantedWorldPos.copy(hs.worldPos);
+            hs.velHistory.length = 0;
+            hs.initialized = true;
+          }
+
+          _localDelta.subVectors(_relLocalPos, hs.prevRelLocalPos);
+          hs.prevRelLocalPos.copy(_relLocalPos);
+
+          hs.velHistory.push({
+            vx: _localDelta.x / dt,
+            vy: _localDelta.y / dt,
+            vz: _localDelta.z / dt,
+            dt,
+          });
+          let hTime = 0;
+          for (let i = hs.velHistory.length - 1; i >= 0; i--) {
+            hTime += hs.velHistory[i].dt;
+            if (hTime > HAND_VEL_WINDOW_SEC && hs.velHistory.length > 1) {
+              hs.velHistory.splice(0, i);
+              break;
+            }
+          }
+
+          _worldDelta
+            .copy(_localDelta)
+            .applyQuaternion(rig.quaternion)
+            .multiplyScalar(moveSpeedScale);
+
+          _desiredHandWorld.copy(hs.worldPos).add(_worldDelta);
+          _relArmVec.subVectors(_desiredHandWorld, headWorldPos);
+          if (_relArmVec.length() > MAX_ARM_LENGTH * moveSpeedScale) {
+            _relArmVec.setLength(MAX_ARM_LENGTH * moveSpeedScale);
+            _desiredHandWorld.copy(headWorldPos).add(_relArmVec);
+          }
+
+          _handMoveVec.subVectors(_desiredHandWorld, hs.worldPos);
+          const wasGrounded = hs.grounded;
+          const hitSurface = moveSphereWithCollisions(
+            hs.worldPos,
+            HAND_RADIUS,
+            _handMoveVec,
+            HAND_SLIP_FACTOR,
+            _resolvedHandPos,
+            _hitNormal,
+          );
+
+          if (hitSurface) {
+            if (!wasGrounded) {
+              const impactSpd = _handMoveVec.length() / dt;
+              if (impactSpd > 0.6) {
+                sound(460, 0.08, Math.min(0.35, impactSpd * 0.05), _resolvedHandPos);
+                pulseHaptics(side, Math.min(0.6, impactSpd * 0.08), 18);
+                if (state == "play") noise(_resolvedHandPos, 9);
+              }
+            }
+            hs.grounded = true;
+            anyHandGrounded = true;
+            hs.surfaceNormal.copy(_hitNormal);
+
+            // Push rig opposite to hand penetration/pull into surface
+            _corr0.subVectors(_desiredHandWorld, _resolvedHandPos);
+            rig.position.sub(_corr0);
+            headWorldPos.sub(_corr0);
+            hs.worldPos.copy(_resolvedHandPos);
+
+            computeHandLocalPushVel(hs, _pushVel);
+            _pushVel
+              .applyQuaternion(rig.quaternion)
+              .multiplyScalar(-JUMP_MULTIPLIER * moveSpeedScale);
+            pushCount++;
+          } else {
+            if (wasGrounded && hs.worldPos.distanceTo(_desiredHandWorld) > UNSTICK_DISTANCE) {
+              hs.grounded = false;
+            } else {
+              hs.grounded = false;
+            }
+            hs.worldPos.copy(_desiredHandWorld);
+          }
+
+          hs.mesh.position.copy(hs.worldPos);
+          hs.mesh.material.emissiveIntensity = hs.grounded ? 0.35 : 0;
+        }
+
+        if (pushCount > 0) {
+          playerVelocity.copy(_pushVel);
+          if (playerVelocity.length() > MAX_JUMP_SPEED) {
+            playerVelocity.setLength(MAX_JUMP_SPEED);
+          }
+        } else if (!anyHandGrounded) {
+          playerVelocity.y -= GRAVITY * dt;
+        }
+
+        if (playerVelocity.length() > VELOCITY_LIMIT) {
+          const excess = playerVelocity.length() - VELOCITY_LIMIT;
+          playerVelocity.multiplyScalar(
+            1 - Math.min(0.25, excess * 0.08 * dt * 60),
+          );
+        }
+
+        rig.position.addScaledVector(playerVelocity, dt);
+        headWorldPos.addScaledVector(playerVelocity, dt);
+
+        // Head collision against ground & school obstacles
+        _headMoveVec.subVectors(headWorldPos, _prevHeadWorld);
+        if (
+          moveSphereWithCollisions(
+            _prevHeadWorld,
+            HEAD_RADIUS,
+            _headMoveVec,
+            HEAD_SLIP_FACTOR,
+            _resolvedHeadPos,
+            _hitNormal,
+          )
+        ) {
+          _corr1.subVectors(_resolvedHeadPos, headWorldPos);
+          rig.position.add(_corr1);
+          headWorldPos.copy(_resolvedHeadPos);
+          if (_hitNormal.y > 0.5 && playerVelocity.y < 0) {
+            playerVelocity.y = 0;
+          }
+        }
+
+        const rigStep = V().subVectors(rig.position, _rigStartPos);
+        recordRigVelocity(rigStep, dt);
+        walked += Math.hypot(rigStep.x, rigStep.z);
+      }
+
+      /* Desktop Preview Input & Snap Turn */
       let vy = 0,
-        grounded = true;
+        grounded = true,
+        turned = false;
       const down = {};
       onkeydown = (e) => {
         down[e.code] = 1;
@@ -3568,13 +3931,17 @@
           const c =
             !hidden &&
             !cans.some((x) => x.held == "desk") &&
-            aim(head_, look());
+            aim(headWorldPos, look());
           if (c) take(c, "desk");
           else interact();
         }
         if (e.code == "KeyF" && !e.repeat) flash();
         if (e.code == "KeyG" && !e.repeat && state == "play")
           releaseHeld("desk");
+        if (e.code == "KeyR" && !e.repeat && state == "play") {
+          eyeToFloor = DEFAULT_EYE_TO_FLOOR;
+          resetPlayer();
+        }
         if (
           e.code == "Space" &&
           !e.repeat &&
@@ -3582,6 +3949,7 @@
           !hidden &&
           grounded
         ) {
+          playerVelocity.y = Math.min(MAX_JUMP_SPEED, 4.6 * JUMP_MULTIPLIER);
           vy = 4.6;
           grounded = false;
           sound(220, 0.1, 0.15);
@@ -3638,21 +4006,22 @@
 
       $("vr").onclick = async () => {
         initAudio();
-        eyeOff = null;
         try {
           const s = await navigator.xr.requestSession("immersive-vr", {
             optionalFeatures: ["local-floor", "hand-tracking"],
           });
           camera.position.set(0, 0, 0);
           camera.rotation.set(0, 0, 0);
-          desk_hands.forEach((h) => (h.g.visible = false));
           await R.xr.setSession(s);
           start();
           s.addEventListener("end", () => {
             camera.position.set(0, DESK_EYE, 0);
             camera.add(torch);
             torch.position.set(0.22, -0.2, -0.35);
-            desk_hands.forEach((h) => (h.g.visible = true));
+            handStates.left.active = false;
+            handStates.right.active = false;
+            handStates.left.mesh.visible = false;
+            handStates.right.mesh.visible = false;
             $("ui").style.display = "flex";
             paused = true;
             $("play").textContent = state == "play" ? "Resume" : "Restart";
@@ -3728,8 +4097,6 @@
               state = sel == 4 ? "title" : "play";
               paused = false;
               pm_.visible = false;
-              ctr.forEach((u) => (u.trig = true));
-              resetHands();
             }
           }
           px.fillStyle = "#0b0605";
@@ -3747,7 +4114,6 @@
 
       /* Post-processing & HUD overlay */
       let last = 0,
-        turned = false,
         stam = 1,
         tired = false,
         danger = 0,
@@ -3807,7 +4173,7 @@
       function draw(dt, t) {
         physics(dt);
         const xr = R.xr.isPresenting,
-          d = M.position.distanceTo(head_);
+          d = M.position.distanceTo(headWorldPos);
         danger =
           state == "play" && ai != "waiting" && ai != "wake"
             ? Math.max(0, 1 - d / 16)
@@ -3830,7 +4196,7 @@
         tip.textContent =
           xr || state != "play" || paused
             ? ""
-            : aim(head_, look()) && !cans.some((c) => c.held)
+            : aim(headWorldPos, look()) && !cans.some((c) => c.held)
               ? "• Press E to grab"
               : cans.some((c) => c.held == "desk")
                 ? "• Press G to throw"
@@ -3895,471 +4261,133 @@
         lock();
       };
 
-      /* VR Collision, Hand Push/Climb & Gorilla Locomotion */
-      function near(x, z) {
-        const out = [],
-          c = Math.round(x / S),
-          r = Math.round(z / S);
-        for (let u = c - 1; u <= c + 1; u++)
-          for (let v = r - 1; v <= r + 1; v++)
-            if (shut(u, v)) {
-              const door = "DE".includes(at(u, v)),
-                side = at(u - 1, v) == "#" && at(u + 1, v) == "#";
-              out.push({
-                x: u * S,
-                z: v * S,
-                w: door && !side ? 0.3 : S / 2,
-                d: door && side ? 0.3 : S / 2,
-                h: H,
-              });
-            }
-        for (const b of colliders)
-          if (Math.abs(b.x - x) < 5 && Math.abs(b.z - z) < 5)
-            out.push({
-              x: b.x,
-              z: b.z,
-              w: b.w,
-              d: b.d,
-              h: b.h || (b.tall ? 2.2 : 0.8),
-            });
-        return out;
-      }
-      const inBox = (b, p, r) =>
-        Math.abs(p.x - b.x) < b.w + r && Math.abs(p.z - b.z) < b.d + r;
-      function solid(p, r, boxes) {
-        return (
-          p.y < r - 0.001 ||
-          p.y > H - r ||
-          boxes.some((b) => inBox(b, p, r) && p.y < b.h + r - 0.001)
-        );
-      }
-      function sweep(from, to, r) {
-        const boxes = near(from.x, from.z),
-          n = Math.max(1, Math.ceil(from.distanceTo(to) / 0.025));
-        const step_ = to.clone().sub(from).divideScalar(n),
-          p = from.clone();
-        for (let i = 0; i < n; i++) {
-          const q = p.clone().add(step_);
-          if (solid(q, r, boxes)) {
-            const normal = V();
-            for (const a of ["y", "x", "z"]) {
-              const t = p.clone();
-              t[a] = q[a];
-              if (solid(t, r, boxes)) {
-                normal[a] = step_[a] > 0 ? -1 : 1;
-                break;
+      function handleXRInputs(xrFrame, dt, nowSec) {
+        const session = R.xr.getSession();
+        const refSpace = R.xr.getReferenceSpace();
+        if (xrFrame && refSpace) {
+          const viewerPose = xrFrame.getViewerPose(refSpace);
+          if (viewerPose) {
+            const p = viewerPose.transform.position;
+            headLocalPos.set(p.x, p.y, p.z);
+          }
+        }
+
+        const seenSide = { left: false, right: false };
+        if (session) {
+          for (const source of session.inputSources) {
+            const side = source.handedness;
+            if (side !== "left" && side !== "right") continue;
+            seenSide[side] = true;
+            const hs = handStates[side];
+            const u = ctr.find((item) => item.src === source) || ctr[side === "left" ? 0 : 1];
+            const gp = source.gamepad;
+
+            if (gp) {
+              const on = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
+              const trig = on(0),
+                grip = on(1),
+                yBtn = on(5),
+                aBtn = on(4),
+                stickClick = on(3);
+              const ax = gp.axes[2] || 0,
+                sx = gp.axes[0] || 0,
+                sy = gp.axes[1] || 0;
+
+              if (side === "left" && torch.parent != u.c) {
+                u.c.add(torch);
+                torch.position.set(0, 0.04, -0.06);
               }
-            }
-            return { p, normal };
-          }
-          p.copy(q);
-        }
-        return null;
-      }
-      const groundAt = (x, z, feet) =>
-        near(x, z).reduce(
-          (g, b) =>
-            b.h <= feet + 0.35 && inBox(b, { x, z }, TUNE.bodyRadius)
-              ? Math.max(g, b.h)
-              : g,
-          0,
-        );
-
-      function moveBody(d, off) {
-        const n = Math.max(1, Math.ceil(d.length() / 0.05)),
-          boxes = near(head_.x, head_.z);
-        for (let i = 0; i < n; i++) {
-          for (const a of ["x", "z"]) {
-            const p = rig.position.clone().add(off),
-              feet = rig.position.y + eyeOff;
-            const was = boxes.filter(
-              (b) => b.h > feet + 0.35 && inBox(b, p, TUNE.bodyRadius),
-            );
-            p[a] += d[a] / n;
-            if (
-              boxes.some(
-                (b) =>
-                  b.h > feet + 0.35 &&
-                  inBox(b, p, TUNE.bodyRadius) &&
-                  !was.includes(b),
-              )
-            )
-              vel[a] = 0;
-            else rig.position[a] += d[a] / n;
-          }
-          rig.position.y += d.y / n;
-        }
-        const p = rig.position.clone().add(off),
-          floor = groundAt(p.x, p.z, rig.position.y + eyeOff),
-          top = H - 0.25 - TUNE.eye;
-        if (rig.position.y + eyeOff < floor) {
-          rig.position.y = floor - eyeOff;
-          vel.y = Math.max(0, vel.y);
-        }
-        if (rig.position.y + eyeOff > top) {
-          rig.position.y = top - eyeOff;
-          vel.y = Math.min(0, vel.y);
-        }
-      }
-      function resetHands() {
-        ctr.forEach((u) => {
-          u.last = u.v = null;
-          u.touch = false;
-          if (u.heldObj) {
-            throwCan(u.heldObj, V());
-            u.heldObj = null;
-          }
-        });
-        hist = [];
-      }
-
-      function vrMove(dt, frame) {
-        dt = Math.min(dt, 1 / 45);
-        if (eyeOff === null) {
-          const real = head_.y - rigR.y;
-          if (real < 0.4) return;
-          eyeOff = Math.max(-0.35, Math.min(0.65, real - TUNE.eye));
-          rig.position.y = -eyeOff;
-          resetHands();
-        }
-        const off = head_.clone().sub(rigR),
-          hands = [],
-          yawAxis = V(0, 1, 0);
-        const onGround =
-          rig.position.y + eyeOff <=
-          groundAt(head_.x, head_.z, rig.position.y + eyeOff) + 0.02;
-
-        for (const src of R.xr.getSession().inputSources) {
-          const pad = src.gamepad;
-          const left = src.handedness == "left";
-          const u = ctr.find((x) => x.src == src) || ctr[left ? 0 : 1];
-          u.side = left ? -1 : 1;
-
-          if (pad) {
-            const on = (i) => !!(pad.buttons[i] && pad.buttons[i].pressed);
-            const trigVal = pad.buttons[0] ? pad.buttons[0].value : 0;
-            const gripVal = pad.buttons[1] ? pad.buttons[1].value : 0;
-            const trig = on(0),
-              grip = on(1),
-              y = on(5),
-              aBtn = on(4),
-              stickClick = on(3),
-              dbg = on(10) || (!left && stickClick);
-            const ax = pad.axes[2] || 0,
-              sx = pad.axes[0] || 0,
-              sy = pad.axes[1] || 0;
-
-            if (left && torch.parent != u.c) {
-              u.c.add(torch);
-              torch.position.set(0, 0.04, -0.06);
-            }
-            if (!left) {
-              if (turnMode == "snap") {
-                if (Math.abs(ax) > 0.7 && !turned) {
-                  const a = -Math.sign(ax) * ((snapAngleDeg * Math.PI) / 180),
-                    o = rig.position.clone().sub(head_);
-                  o.y = 0;
-                  o.applyAxisAngle(yawAxis, a);
-                  rig.position.set(
-                    head_.x + o.x,
-                    rig.position.y,
-                    head_.z + o.z,
+              if (side === "left" && gp.axes && gp.axes.length >= 2) {
+                const stickY = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1];
+                if (Math.abs(stickY) > 0.35) {
+                  eyeToFloor = Math.max(
+                    0.25,
+                    Math.min(1.5, eyeToFloor + stickY * 0.35 * dt),
                   );
-                  rig.rotation.y += a;
-                  off.applyAxisAngle(yawAxis, a);
-                  vel.applyAxisAngle(yawAxis, a);
-                  turned = true;
-                  resetHands();
                 }
-                if (Math.abs(ax) < 0.3) turned = false;
-              } else if (Math.abs(ax) > 0.15) {
-                const a = -ax * 1.9 * dt,
-                  o = rig.position.clone().sub(head_);
-                o.y = 0;
-                o.applyAxisAngle(yawAxis, a);
-                rig.position.set(head_.x + o.x, rig.position.y, head_.z + o.z);
-                rig.rotation.y += a;
-                off.applyAxisAngle(yawAxis, a);
-                vel.applyAxisAngle(yawAxis, a);
               }
-              if (dbg && !u.dbg) {
-                debug = !debug;
+              if (side === "right") {
+                if (aBtn && !hs.jumpWas) resetPlayer();
+                if (turnMode == "snap") {
+                  if (Math.abs(ax) > 0.68 && !turned) {
+                    const rad = -Math.sign(ax) * ((snapAngleDeg * Math.PI) / 180);
+                    rig.rotation.y += rad;
+                    playerVelocity.applyAxisAngle(V(0, 1, 0), rad);
+                    turned = true;
+                  }
+                  if (Math.abs(ax) < 0.3) turned = false;
+                } else if (Math.abs(ax) > 0.15) {
+                  const rad = -ax * 1.9 * dt;
+                  rig.rotation.y += rad;
+                  playerVelocity.applyAxisAngle(V(0, 1, 0), rad);
+                }
               }
-              u.dbg = dbg;
-            } else if (
-              moveMode == "hybrid" &&
-              state == "play" &&
-              !hidden &&
-              (Math.abs(sx) > 0.15 || Math.abs(sy) > 0.15)
-            ) {
-              const dir = V(sx, 0, sy).applyAxisAngle(yawAxis, rig.rotation.y);
-              vel.x += dir.x * 12 * moveSpeedScale * dt;
-              vel.z += dir.z * 12 * moveSpeedScale * dt;
-            }
-            if (
-              state == "play" &&
-              !hidden &&
-              (aBtn || stickClick) &&
-              !u.jumpWas &&
-              onGround
-            ) {
-              vel.y = 4.5;
-              sound(220, 0.1, 0.15);
-            }
-            u.jumpWas = aBtn || stickClick;
+              if (
+                moveMode == "hybrid" &&
+                state == "play" &&
+                !hidden &&
+                (Math.abs(sx) > 0.15 || Math.abs(sy) > 0.15)
+              ) {
+                const dir = V(sx, 0, sy).applyAxisAngle(V(0, 1, 0), rig.rotation.y);
+                playerVelocity.x += dir.x * 11 * moveSpeedScale * dt;
+                playerVelocity.z += dir.z * 11 * moveSpeedScale * dt;
+              }
+              if (state == "play" && !hidden && stickClick && !hs.jumpWas) {
+                playerVelocity.y = Math.min(MAX_JUMP_SPEED, 4.5 * JUMP_MULTIPLIER);
+                sound(220, 0.1, 0.15);
+              }
+              hs.jumpWas = aBtn || stickClick;
 
-            const local = u.c.position
-              .clone()
-              .applyAxisAngle(yawAxis, rig.rotation.y);
-            u.rel = off.clone().add(local.sub(off).multiplyScalar(TUNE.arm));
-            u.grabbing = grip;
-            hands.push(u);
-            const v = u.v || rig.position.clone().add(u.rel);
+              if (trig && !hs.trig) {
+                if (state == "play") interact(hs.worldPos);
+                else if (scare <= 0) start();
+              }
+              hs.trig = trig;
+              if (side === "left" && yBtn && !hs.y) {
+                flash();
+                say(lit ? "Flashlight on" : "Flashlight off", 1.5);
+              }
+              hs.y = yBtn;
 
-            if (trig && !u.trig) {
-              if (state == "play") interact(v);
-              else if (scare <= 0) start();
+              if (state == "play") {
+                if (grip && !hs.grip) grabHandState(hs);
+                if (!grip && hs.grip && hs.heldObj) releaseHeld(hs);
+              }
+              hs.grip = grip;
             }
-            u.trig = trig;
-            if (left && y && !u.y) {
-              flash();
-              say(lit ? "Flashlight on" : "Flashlight off", 1.5);
-            }
-            u.y = y;
 
-            if (state == "play") {
-              if (grip && !u.grip) grab(u);
-              if (!grip && u.grip && u.heldObj) releaseHeld(u);
-              if (u.prevV)
-                hitWindows(v, v.distanceTo(u.prevV) / dt - vel.length());
-            }
-            u.grip = grip;
-            u.prevV = v.clone();
-
-            if (u.h) {
-              const usedRealHand = updateWebXRHandJoints(u, frame);
-              if (!usedRealHand) {
-                u.h.g.position.set(0, 0, 0);
-                u.h.g.rotation.set(-0.45, 0, 0);
-                setHandPose(u.h, {
-                  grip: gripVal,
-                  trig: trigVal,
-                  point: trig && !grip,
-                  relax: 0.22,
-                });
+            let pose = null;
+            if (xrFrame && refSpace) {
+              if (source.gripSpace) {
+                pose = xrFrame.getPose(source.gripSpace, refSpace);
+              }
+              if (!pose && source.targetRaySpace) {
+                pose = xrFrame.getPose(source.targetRaySpace, refSpace);
               }
             }
-          } else if (u.h) {
-            updateWebXRHandJoints(u, frame);
-          }
-        }
-
-        if (hidden) {
-          rig.position.x += hidden.l.x - head_.x;
-          rig.position.z += hidden.l.z - head_.z;
-          vel.set(0, 0, 0);
-          resetHands();
-          return;
-        }
-
-        const start_ = rig.position.clone(),
-          wasTouching = hands.some((u) => u.touch),
-          held_ = hands.some(
-            (u) => u.touch && (u.grabbing || (u.normal && u.normal.y == 1)),
-          );
-        if (!held_) {
-          vel.y -= TUNE.gravity * dt;
-          const damp = Math.exp(
-            -(onGround ? TUNE.groundDamp : TUNE.airDamp) * dt,
-          );
-          vel.x *= damp;
-          vel.z *= damp;
-          const sp = Math.hypot(vel.x, vel.z);
-          if (!onGround && sp > 0.5) {
-            vel.x += fwd.x * TUNE.airControl * dt;
-            vel.z += fwd.z * TUNE.airControl * dt;
-            const k = sp / Math.hypot(vel.x, vel.z);
-            vel.x *= k;
-            vel.z *= k;
-          }
-          moveBody(vel.clone().multiplyScalar(dt), off);
-        }
-
-        const move_ = V();
-        let n = 0;
-        for (const u of hands) {
-          if (!u.rel) continue;
-          const want = rig.position.clone().add(u.rel);
-          u.hit = null;
-          if (!u.last) u.last = want.clone();
-          u.climb = u.grabbing && u.touch;
-          const hit = u.climb
-            ? null
-            : sweep(
-                u.last,
-                u.touch
-                  ? want.clone().addScaledVector(u.normal, -TUNE.contactDist)
-                  : want.clone().add(V(0, -0.004, 0)),
-                TUNE.handRadius,
-              );
-          if (hit) {
-            u.normal = hit.normal;
-            u.hit = u.touch ? u.last.clone() : hit.p;
-            u.climb = u.grabbing;
-          } else if (u.climb) u.hit = u.last.clone();
-          if (u.hit) {
-            const d = u.hit.clone().sub(want);
-            if (u.normal && u.normal.y == 0 && !u.climb) d.y = 0;
-            move_.add(d);
-            n++;
-          }
-        }
-        if (n) {
-          move_
-            .multiplyScalar((TUNE.push * moveSpeedScale) / n)
-            .clampLength(0, TUNE.maxSpeed * dt);
-          moveBody(move_, off);
-          vel.x = vel.z = 0;
-          if (
-            hands.some(
-              (u) => u.hit && (u.climb || (u.normal && u.normal.y == 1)),
-            )
-          )
-            vel.y = 0;
-        }
-
-        for (const u of hands) {
-          if (!u.rel) continue;
-          const want = rig.position.clone().add(u.rel);
-          let touch = false;
-          if (u.hit && u.climb) {
-            u.v = u.last;
-            touch = true;
-          } else {
-            const hit = sweep(u.last, want, TUNE.handRadius);
-            if (hit) {
-              u.v = hit.p;
-              u.normal = hit.normal;
-              touch = true;
-            } else {
-              u.v = want;
-              touch = !!u.hit && want.distanceTo(u.hit) < 0.025;
+            if (pose) {
+              const p = pose.transform.position;
+              const o = pose.transform.orientation;
+              hs.ctrlLocalPos.set(p.x, p.y, p.z);
+              hs.ctrlLocalQuat.set(o.x, o.y, o.z, o.w);
+              hs.active = true;
+              hs.trackingLostTimer = 0;
+            } else if (hs.active) {
+              hs.trackingLostTimer += dt;
+              if (hs.trackingLostTimer > 0.25) hs.active = false;
             }
           }
-          if (touch && !u.climb && u.normal && u.normal.y == 0) u.v.y = want.y;
-          if (u.v.distanceTo(want) > TUNE.unstick) {
-            u.v = want;
-            touch = false;
-          }
-          if (touch && !u.touch) {
-            sound(500, 0.06, 0.2, u.v);
-            const h = u.src && u.src.gamepad && u.src.gamepad.hapticActuators;
-            if (h && h[0] && h[0].pulse) h[0].pulse(0.35, 25);
-          }
-          u.touch = touch;
-          u.last = u.v.clone();
-          if (u.h && !u.xrHand) {
-            u.c.updateWorldMatrix(true, false);
-            u.h.g.position.copy(u.c.worldToLocal(u.v.clone()));
-          }
         }
-
-        const now = rig.position.clone().sub(start_),
-          touching = hands.some((u) => u.touch);
-        if (n) {
-          hist.push({ d: now.clone(), dt });
-          let t = hist.reduce((a, h) => a + h.dt, 0);
-          while (t > TUNE.history && hist.length > 1) t -= hist.shift().dt;
-        }
-        if (wasTouching && !touching && hist.length) {
-          const sum = hist.reduce((a, h) => a.add(h.d), V()),
-            t = hist.reduce((a, h) => a + h.dt, 0);
-          vel.copy(sum.divideScalar(t));
-          if (vel.length() > 0.3) vel.multiplyScalar(TUNE.boost);
-          vel.clampLength(0, TUNE.maxSpeed);
-          hist = [];
-        }
-        walked += Math.hypot(now.x, now.z);
-        moveState = hands.some((u) => u.climb && u.touch && u.grabbing)
-          ? "climbing"
-          : touching
-            ? "pushing"
-            : onGround
-              ? "grounded"
-              : "airborne";
-        debugDraw(hands, move_);
+        if (!seenSide.left) handStates.left.active = false;
+        if (!seenSide.right) handStates.right.active = false;
       }
 
-      /* Debug overlay */
-      const dc = document.createElement("canvas");
-      dc.width = 512;
-      dc.height = 256;
-      const dx_ = dc.getContext("2d"),
-        dtex = new T.CanvasTexture(dc);
-      dtex.minFilter = T.LinearFilter;
-      const dpanel = plane(
-        0.5,
-        0.25,
-        new T.MeshBasicMaterial({
-          map: dtex,
-          transparent: true,
-          depthTest: false,
-          fog: false,
-        }),
-        0,
-        0,
-        0,
-      );
-      camera.add(dpanel);
-      dpanel.position.set(-0.3, -0.2, -1);
-      dpanel.renderOrder = 15;
-      const dots = [0, 1].map(() => {
-        const m = new T.Mesh(
-          new T.SphereGeometry(TUNE.handRadius, 8, 6),
-          new T.MeshBasicMaterial({ wireframe: true, depthTest: false }),
-        );
-        scene.add(m);
-        return m;
-      });
-      function debugDraw(hands, m) {
-        dpanel.visible = debug;
-        dots.forEach((d, i) => {
-          const u = hands[i];
-          d.visible = debug && !!u;
-          if (d.visible) {
-            d.position.copy(u.v);
-            d.material.color.setHex(u.touch ? 0x00ff66 : 0xff3333);
-          }
-        });
-        if (!debug) return;
-        dx_.clearRect(0, 0, 512, 256);
-        dx_.fillStyle = "#8f8";
-        dx_.font = "22px monospace";
-        const f = (v) =>
-          v ? [v.x, v.y, v.z].map((n) => (+n).toFixed(2)).join(" ") : "-";
-        [
-          ...hands.map(
-            (u) =>
-              `${u.side < 0 ? "L" : "R"} ${u.touch ? "CONTACT n " + f(u.normal) : "free"}`,
-          ),
-          "vel " + f(vel) + "  " + (+vel.length()).toFixed(1) + " m/s",
-          "push " + f(m),
-          "state " + moveState,
-        ].forEach((t, i) => dx_.fillText(t, 8, 28 + i * 30));
-        dtex.needsUpdate = true;
-      }
-
-      function move(dt, frame) {
-        const xr = R.xr.isPresenting,
-          step = V();
+      function move(dt, frame, nowSec) {
+        const xr = R.xr.isPresenting;
         if (xr) {
-          const before = walked;
-          vrMove(dt, frame);
-          if (state == "play" && ((before / 0.9) | 0) != ((walked / 0.9) | 0)) {
-            const fast = Math.hypot(vel.x, vel.z) > 2.5;
-            sound(500, 0.15, fast ? 0.3 : 0.12);
-            noise(head_, fast ? 15 : 6);
-          }
+          handleXRInputs(frame, dt, nowSec);
+          headInfo();
+          stepGorillaLocomotion(dt, nowSec);
           return;
         }
         camera.rotation.set(pitch, 0, 0, "YXZ");
@@ -4373,13 +4401,13 @@
             (f || s),
           l = Math.hypot(f, s) || 1;
         const sp = ((run ? 3.8 : 1.9) * moveSpeedScale) / l;
-        vel.lerp(
+        playerVelocity.lerp(
           V(s * sp, 0, -f * sp).applyAxisAngle(V(0, 1, 0), yaw),
           1 - Math.pow(0.0008, dt),
         );
-        if (hidden) vel.set(0, 0, 0);
+        if (hidden) playerVelocity.set(0, 0, 0);
         if (!grounded || vy > 0 || rig.position.y > 0) {
-          vy -= 9.8 * dt;
+          vy -= GRAVITY * dt;
           rig.position.y = Math.max(0, rig.position.y + vy * dt);
           if (rig.position.y <= 0) {
             rig.position.y = 0;
@@ -4387,8 +4415,8 @@
             grounded = true;
           }
         }
-        step.copy(vel).multiplyScalar(dt);
-        const sv = vel.length();
+        const step = playerVelocity.clone().multiplyScalar(dt);
+        const sv = playerVelocity.length();
         camera.position.y = hidden
           ? DESK_EYE - 0.05
           : DESK_EYE +
@@ -4396,35 +4424,35 @@
         camera.fov += ((sv > 2.5 ? 81 : 75) - camera.fov) * dt * 6;
         camera.updateProjectionMatrix();
 
-        const holdingDesk = cans.some((c) => c.held == "desk");
-        desk_hands.forEach((h, i) => {
-          h.g.position.y =
-            -0.25 +
-            Math.sin(walked * 3 + i * 3.14) * Math.min(vel.length(), 4) * 0.022;
-          setHandPose(h, {
-            grip: holdingDesk ? 1 : 0.25,
-            trig: 0,
-            point: false,
-            relax: 0.25,
-          });
-        });
-
         if (state != "play") return;
-        const running = vel.length() > 2.4;
+        const running = playerVelocity.length() > 2.4;
         stam = Math.max(0, Math.min(1, stam + (running ? -dt / 6 : dt / 9)));
         if (!stam) tired = true;
         if (stam > 0.3) tired = false;
         if (hidden) {
           const l = hidden.l;
-          rig.position.x += l.x - head_.x;
-          rig.position.z += l.z - head_.z;
+          rig.position.x += l.x - headWorldPos.x;
+          rig.position.z += l.z - headWorldPos.z;
           return;
         }
         rig.position.add(step);
-        const h = head_.clone().add(step),
+        const h = headWorldPos.clone().add(step),
           fix = h.clone();
-        collide(fix, 0.28);
-        collide(fix, 0.28);
+        const boxes = collectNearbyBoxes(fix.x, fix.z, 0.03);
+        for (let pass = 0; pass < 2; pass++) {
+          for (const b of boxes) {
+            if (b.max.y <= 0.55) continue;
+            const cx = Math.max(b.min.x, Math.min(fix.x, b.max.x));
+            const cz = Math.max(b.min.z, Math.min(fix.z, b.max.z));
+            const dx = fix.x - cx;
+            const dz = fix.z - cz;
+            const d = Math.hypot(dx, dz);
+            if (d < 0.28 && d > 0) {
+              fix.x += (dx / d) * (0.28 - d);
+              fix.z += (dz / d) * (0.28 - d);
+            }
+          }
+        }
         rig.position.x += fix.x - h.x;
         rig.position.z += fix.z - h.z;
         const before = walked;
@@ -4436,9 +4464,9 @@
             wood: [450, 1.3, 1.15],
             concrete: [800, 1, 1],
             carpet: [140, 0.6, 0.45],
-          }[surface(head_)];
+          }[surface(headWorldPos)];
           sound(fq, fast ? 0.18 : 0.12, (fast ? 0.4 : 0.15) * vl);
-          noise(head_, (fast ? 16 : 6) * rad);
+          noise(headWorldPos, (fast ? 16 : 6) * rad);
         }
       }
 
@@ -4450,7 +4478,7 @@
         headInfo();
         if (R.xr.isPresenting) vrMenu();
         if (!paused) {
-          move(dt, frame);
+          move(dt, frame, t);
           headInfo();
           if (state == "play") {
             time += dt;
@@ -4477,10 +4505,11 @@
             if (creakT < 0) {
               creakT = rnd(7, 18);
               const q = {
-                x: head_.x + rnd(-12, 12),
-                z: head_.z + rnd(-12, 12),
+                x: headWorldPos.x + rnd(-12, 12),
+                z: headWorldPos.z + rnd(-12, 12),
               };
-              if (Math.random() < 0.5) sound(150, 1.4, 0.3, q, "sawtooth", 0.6);
+              if (Math.random() < 0.5)
+                sound(150, 1.4, 0.3, q, "sawtooth", 0.6);
               else
                 for (let i = 0; i < 4; i++)
                   setTimeout(() => sound(180, 0.2, 0.6, q), i * 550);
@@ -4490,13 +4519,13 @@
         if (ac) {
           const L = ac.listener;
           if (L.positionX) {
-            L.positionX.value = head_.x;
-            L.positionY.value = head_.y;
-            L.positionZ.value = head_.z;
+            L.positionX.value = headWorldPos.x;
+            L.positionY.value = headWorldPos.y;
+            L.positionZ.value = headWorldPos.z;
             L.forwardX.value = fwd.x;
             L.forwardZ.value = fwd.z;
           } else {
-            L.setPosition(head_.x, head_.y, head_.z);
+            L.setPosition(headWorldPos.x, headWorldPos.y, headWorldPos.z);
             L.setOrientation(fwd.x, 0, fwd.z, 0, 1, 0);
           }
           wind.gain.value = 0.07 + Math.sin(t * 0.3) * 0.04;
@@ -4512,8 +4541,7 @@
         });
         fixtures.forEach((f) => {
           f.on =
-            Math.sin(t * 29 + f.phase) + Math.sin(t * 11.7 + f.phase * 4) >
-            -0.65
+            Math.sin(t * 29 + f.phase) + Math.sin(t * 11.7 + f.phase * 4) > -0.65
               ? 1
               : 0.1;
           f.m.color.setScalar(0.22 + f.on * 0.65);
@@ -4521,8 +4549,8 @@
         [...fixtures]
           .sort(
             (a, b) =>
-              a.p.position.distanceToSquared(head_) -
-              b.p.position.distanceToSquared(head_),
+              a.p.position.distanceToSquared(headWorldPos) -
+              b.p.position.distanceToSquared(headWorldPos),
           )
           .slice(0, 3)
           .forEach((f, i) => {
@@ -4538,21 +4566,20 @@
           veil.opacity =
             scare < 0.6 ? 1 - scare / 0.6 : Math.random() < 0.08 ? 0.5 : 0;
           M.position.set(
-            head_.x + fwd.x * gap + rnd(-0.015, 0.015),
-            head_.y - 2.3,
-            head_.z + fwd.z * gap,
+            headWorldPos.x + fwd.x * gap + rnd(-0.015, 0.015),
+            headWorldPos.y - 2.3,
+            headWorldPos.z + fwd.z * gap,
           );
           M.rotation.set(0, Math.atan2(-fwd.x, -fwd.z), 0);
           head.rotation.set(0, 0, Math.sin(t * 40) * 0.25);
           jaw.rotation.x = 1;
           arms.forEach((g) => (g[0].rotation.x = -1.5));
         }
-        arms_();
         v6Tick(dt);
         if (!escape) guide(dt);
         else arrow.visible = false;
         lockLamps.forEach((m, i) =>
-          m.color.setHex(i < keys ? 0x22ff66 : 0xff1800),
+          m.color.setHex(i < keysCollected ? 0x22ff66 : 0xff1800),
         );
         gates.forEach((g) => {
           g.shake = Math.max(0, g.shake - dt);
@@ -4574,7 +4601,7 @@
           const near =
             ai == "waiting" || state != "play"
               ? 0
-              : Math.max(0, 1 - M.position.distanceTo(head_) / 18);
+              : Math.max(0, 1 - M.position.distanceTo(headWorldPos) / 18);
           music.gain.value = ai == "chase" ? 0.16 : near * 0.08;
           beat -= dt;
           if (near > 0.25 && beat < 0) {
@@ -4582,12 +4609,16 @@
             sound(70, 0.18, 0.5, null, "sine", 0.6);
           }
         }
-        dust.position.set(head_.x, Math.sin(t * 0.2) * 0.15, head_.z);
+        dust.position.set(
+          headWorldPos.x,
+          Math.sin(t * 0.2) * 0.15,
+          headWorldPos.z,
+        );
         dust.rotation.y = Math.sin(t * 0.05) * 0.3;
         const timeLeft = Math.max(0, Math.ceil(180 - time));
         drawHud(
           state == "play"
-            ? `Keys ${keys}/5  Light ${lit ? Math.ceil(battery) + "%" : "off"}  ${R.xr.isPresenting ? "" : "Stamina " + Math.round(stam * 100) + "%  "}${ai == "waiting" ? `It wakes in ${(timeLeft / 60) | 0}:${String(timeLeft % 60).padStart(2, "0")}` : "It is awake"}`
+            ? `Keys ${keysCollected}/5  Light ${lit ? Math.ceil(battery) + "%" : "off"}  ${R.xr.isPresenting ? "" : "Stamina " + Math.round(stam * 100) + "%  "}${ai == "waiting" ? `It wakes in ${(timeLeft / 60) | 0}:${String(timeLeft % 60).padStart(2, "0")}` : "It is awake"}`
             : "",
           state == "win"
             ? "You escaped. Trigger to restart."
@@ -4600,7 +4631,6 @@
                   : "",
         );
         draw(dt, t);
-        rigR.copy(rig.position);
       });
     </script>
   </body>
